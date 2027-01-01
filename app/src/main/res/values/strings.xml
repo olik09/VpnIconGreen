@@ -1,4 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">VpnIconGreen</string>
+    <string name="description">Colors the Wi-Fi or mobile signal icon while a VPN is on, root VPNs included.</string>
+    <string name="restore">Reset</string>
+    <string name="reset_title">Restore defaults?</string>
+    <string name="reset_body">Both themes will return to classic green and both icons will be enabled.</string>
+    <string name="preview">Status bar preview</string>
+    <string name="connected">VPN on</string>
+    <string name="disconnected">VPN off</string>
+    <string name="wifi">Wi-Fi signal</string>
+    <string name="mobile">Mobile signal</string>
+    <string name="sim">With the 4G / 5G label, on both SIMs</string>
+    <string name="via_mobile">Cellular</string>
+    <string name="day">Light theme</string>
+    <string name="night">Dark theme</string>
+    <string name="tint">Tint color</string>
+    <string name="targets">Apply tint to</string>
+    <string name="custom">Custom color</string>
+    <string name="hex_hint">Enter six hex digits, e.g. #4CAF50</string>
+    <string name="apply">Apply</string>
+    <string name="checking">Checking…</string>
+    <string name="running">Module is running</string>
+    <string name="not_running">Module is not running</string>
+    <string name="tap_to_copy">Tap to copy</string>
+    <string name="copied">Copied</string>
+    <string name="help">In LSPosed, enable VpnIconGreen with only System UI (com.android.systemui) selected, then reboot.</string>
+    <string name="permission">Change the settings of VpnIconGreen</string>
 </resources>
