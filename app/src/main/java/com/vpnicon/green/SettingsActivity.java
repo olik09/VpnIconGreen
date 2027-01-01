@@ -29,6 +29,7 @@ import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -38,6 +39,12 @@ public final class SettingsActivity extends Activity {
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
     private static final int[] PALETTE = {Rules.GREEN, 0xff00a88a, 0xff2583ea, 0xff9165ed, 0xffef5578, 0xfff2a120};
     private final Swatch[] swatches = new Swatch[PALETTE.length];
+    /** Two stand for the icon's own color and for none. */
+    private final Swatch[] secondSwatches = new Swatch[PALETTE.length + 2];
+    private LinearLayout gradientDetails;
+    private Switch gradientSwitch, upwardSwitch;
+    private SeekBar thickness, transparency;
+    private TextView secondHex;
     private final Switch[] switches = new Switch[2];
     private boolean dark, night, connected, rendering;
     private int ink, muted, accent, paper, surface, soft;
@@ -73,7 +80,8 @@ public final class SettingsActivity extends Activity {
         header(column);
         status(column);
         preview(column);
-        palette(column);
+        palette(column, false);
+        if (Build.VERSION.SDK_INT >= 31) gradient(column);
         targets(column);
         render();
         if (state != null) scroll.post(() -> scroll.scrollTo(0, state.getInt("offset")));
@@ -175,32 +183,113 @@ public final class SettingsActivity extends Activity {
         add(example, row, 0);
     }
 
-    private void palette(LinearLayout parent) {
+    private void palette(LinearLayout parent, boolean second) {
         LinearLayout box = group(false);
-        box.setBackground(round(surface, 24));
-        box.setPadding(dp(10), dp(8), dp(10), dp(12));
+        if (!second) {
+            box.setBackground(round(surface, 24));
+            box.setPadding(dp(10), dp(8), dp(10), dp(12));
+        }
         LinearLayout row = group(true);
         row.setPadding(dp(8), 0, 0, 0);
-        fill(row, label(R.string.tint, 17, ink, true));
-        hex = button(0);
-        hex.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        hex.setOnClickListener(v -> edit());
-        row.addView(hex);
+        fill(row, label(second ? R.string.second : R.string.tint, second ? 16 : 17, ink, !second));
+        TextView code = button(0);
+        code.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        code.setOnClickListener(v -> edit(second));
+        row.addView(code);
+        if (second) secondHex = code;
+        else hex = code;
         add(box, row, 0);
         LinearLayout samples = group(true);
         int width = getResources().getConfiguration().screenWidthDp;
-        for (int i = 0; i < PALETTE.length; i++) {
-            if (i == 3 && width < 348) {
+        Swatch[] dots = second ? secondSwatches : swatches;
+        for (int i = 0; i < dots.length; i++) {
+            if (i == (dots.length + 1) / 2 && width < 348) {
                 add(box, samples, 0);
                 samples = group(true);
             }
-            Swatch dot = new Swatch(this, PALETTE[i], ink);
-            dot.setOnClickListener(v -> save(rules.withColor(night, dot.color)));
-            swatches[i] = dot;
+            // ORIGINAL is 0 and TRANSPARENT is 1.
+            Swatch dot = new Swatch(this, !second ? PALETTE[i] : i < 2 ? i : PALETTE[i - 2], ink);
+            dot.setOnClickListener(v -> save(second ? rules.withSecond(night, dot.color) : rules.withColor(night, dot.color)));
+            dots[i] = dot;
             samples.addView(dot, new LinearLayout.LayoutParams(0, dp(50), 1));
         }
         add(box, samples, 0);
+        if (!second) transparency = slider(box, R.string.transparency, Rules.MAX_TRANSPARENCY, value -> rules.withTransparency(value));
+        add(parent, box, second ? 0 : 12);
+    }
+
+    private void gradient(LinearLayout parent) {
+        LinearLayout box = group(false);
+        box.setBackground(round(surface, 24));
+        box.setPadding(dp(10), dp(4), dp(10), dp(4));
+        gradientSwitch = toggle(box, R.string.gradient, true);
+        gradientSwitch.setOnCheckedChangeListener((v, value) -> {
+            if (!rendering) save(rules.withGradient(value));
+        });
+        gradientDetails = group(false);
+        palette(gradientDetails, true);
+        thickness = slider(gradientDetails, R.string.thickness, 100, value -> rules.withThickness(value));
+        upwardSwitch = toggle(gradientDetails, R.string.upward, false);
+        upwardSwitch.setOnCheckedChangeListener((v, value) -> {
+            if (!rendering) save(rules.withUpward(value));
+        });
+        add(box, gradientDetails, 0);
         add(parent, box, 12);
+    }
+
+    private interface Change {
+        Rules to(int value);
+    }
+
+    /** The text with the percentage becomes the tag of the slider. */
+    private SeekBar slider(LinearLayout parent, int name, int max, Change change) {
+        LinearLayout row = group(true);
+        row.setPadding(dp(8), dp(8), dp(10), 0);
+        fill(row, label(name, 16, ink, false));
+        TextView percent = label(0, 15, accent, true);
+        row.addView(percent);
+        add(parent, row, 0);
+        SeekBar bar = new SeekBar(this);
+        bar.setTag(percent);
+        bar.setMax(max);
+        bar.setMinimumHeight(dp(48));
+        bar.setContentDescription(getString(name));
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private boolean dragging;
+            @Override public void onProgressChanged(SeekBar b, int value, boolean byUser) {
+                if (!byUser) return;
+                rules = change.to(value);
+                if (dragging) render();
+                else save(rules);
+            }
+            @Override public void onStartTrackingTouch(SeekBar b) { dragging = true; }
+            @Override public void onStopTrackingTouch(SeekBar b) {
+                dragging = false;
+                save(rules);
+            }
+        });
+        add(parent, bar, 0);
+        return bar;
+    }
+
+    private void percent(SeekBar bar, int value) {
+        bar.setProgress(value);
+        ((TextView) bar.getTag()).setText(value + "%");
+    }
+
+    private Switch toggle(LinearLayout parent, int name, boolean bold) {
+        LinearLayout row = group(true);
+        row.setPadding(dp(8), 0, dp(4), 0);
+        row.setMinimumHeight(dp(52));
+        fill(row, label(name, bold ? 17 : 16, ink, bold));
+        Switch toggle = new Switch(this);
+        toggle.setContentDescription(getString(name));
+        toggle.setMinHeight(dp(48));
+        toggle.setMinWidth(dp(48));
+        row.addView(toggle);
+        row.setOnClickListener(v -> toggle.toggle());
+        add(parent, row, 0);
+        return toggle;
     }
 
     private void targets(LinearLayout parent) {
@@ -288,13 +377,14 @@ public final class SettingsActivity extends Activity {
         super.onPause();
     }
 
-    private void edit() {
+    private void edit(boolean second) {
         EditText field = new EditText(this);
         field.setSingleLine(true);
         field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(16)});
-        field.setText(Rules.hex(night ? rules.dark : rules.light));
+        int current = second ? rules.second(night) : rules.color(night);
+        field.setText(Rules.hex(current == Rules.ORIGINAL || current == Rules.TRANSPARENT ? rules.color(night) : current));
         field.selectAll();
         LinearLayout wrapper = group(false);
         wrapper.setPadding(dp(24), dp(10), dp(24), 0);
@@ -303,7 +393,8 @@ public final class SettingsActivity extends Activity {
                 .setNegativeButton(android.R.string.cancel, null).setPositiveButton(R.string.apply, null).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             try {
-                save(rules.withColor(night, Rules.parse(field.getText().toString())));
+                int color = Rules.parse(field.getText().toString());
+                save(second ? rules.withSecond(night, color) : rules.withColor(night, color));
                 dialog.dismiss();
             } catch (IllegalArgumentException badColor) {
                 field.setError(getString(R.string.hex_hint));
@@ -336,17 +427,34 @@ public final class SettingsActivity extends Activity {
         mobile.show(rules, night, connected, foreground);
         styleTab(dayTab, !night);
         styleTab(nightTab, night);
-        int color = night ? rules.dark : rules.light;
+        code(hex, swatches, rules.color(night));
+        percent(transparency, rules.transparency());
+        if (gradientDetails != null) {
+            code(secondHex, secondSwatches, rules.second(night));
+            gradientSwitch.setChecked(rules.gradient());
+            gradientDetails.setVisibility(rules.gradient() ? View.VISIBLE : View.GONE);
+            percent(thickness, rules.thickness());
+            upwardSwitch.setChecked(rules.upward());
+        }
+        for (int i = 0; i < switches.length; i++) switches[i].setChecked(rules.enabled(1 << i));
+        rendering = false;
+    }
+
+    static String name(Context c, int color) {
+        return color == Rules.ORIGINAL ? c.getString(R.string.original)
+                : color == Rules.TRANSPARENT ? c.getString(R.string.transparent) : Rules.hex(color);
+    }
+
+    private void code(TextView text, Swatch[] dots, int color) {
+        String name = name(this, color);
         GradientDrawable chip = round(color, 12);
         chip.setStroke(dp(1), muted);
         chip.setSize(dp(16), dp(16));
-        hex.setCompoundDrawablesRelativeWithIntrinsicBounds(chip, null, null, null);
-        hex.setCompoundDrawablePadding(dp(7));
-        hex.setText(Rules.hex(color) + " ›");
-        hex.setContentDescription(getString(R.string.custom) + " " + Rules.hex(color));
-        for (Swatch dot : swatches) dot.setSelected(color == dot.color);
-        for (int i = 0; i < switches.length; i++) switches[i].setChecked((rules.enabled & (1 << i)) != 0);
-        rendering = false;
+        text.setCompoundDrawablesRelativeWithIntrinsicBounds(chip, null, null, null);
+        text.setCompoundDrawablePadding(dp(7));
+        text.setText(name + " ›");
+        text.setContentDescription(getString(R.string.custom) + " " + name);
+        for (Swatch dot : dots) dot.setSelected(color == dot.color);
     }
 
     private void styleTab(TextView tab, boolean active) {

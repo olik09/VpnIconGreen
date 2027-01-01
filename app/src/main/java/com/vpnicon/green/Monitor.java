@@ -95,7 +95,7 @@ final class Monitor {
         @Override
         public void onReceive(Context c, Intent message) {
             Rules sent = Remote.rules(message);
-            if (!sent.same(rules)) {
+            if (!sent.equals(rules)) {
                 rules = sent;
                 try {
                     Remote.save(context, rules);

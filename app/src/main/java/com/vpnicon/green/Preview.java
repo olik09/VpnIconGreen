@@ -3,7 +3,9 @@ package com.vpnicon.green;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.LinearGradient;
 import android.graphics.Path;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.view.View;
 
@@ -35,6 +37,19 @@ final class Preview extends View {
         return tint == 0 ? ink : tint;
     }
 
+    /** Uses the gradient, if there is one, for an icon that takes up this area. */
+    private void area(float left, float top, float right, float bottom) {
+        p.setShader(null);
+        if (!connected || !rules.gradient() || !rules.enabled(via)) return;
+        int first = rules.color(night), second = rules.second(night);
+        if (second == Rules.ORIGINAL) second = ink;
+        else if (second == Rules.TRANSPARENT) second = first & 0xffffff;
+        float from = rules.fadeStart(), to = rules.fadeEnd(), w = right - left, h = bottom - top;
+        p.setShader(rules.upward()
+            ? new LinearGradient(0, bottom - h * from, 0, bottom - h * to, first, second, Shader.TileMode.CLAMP)
+            : new LinearGradient(left + w * from, 0, left + w * to, 0, first, second, Shader.TileMode.CLAMP));
+    }
+
     @Override protected void onDraw(Canvas c) {
         super.onDraw(c);
         float scale = Math.min(getWidth() / 142f, getHeight() / 32f);
@@ -51,19 +66,24 @@ final class Preview extends View {
         c.drawText("82", 126, 20, p);
         if (via == Rules.WIFI) {
             p.setColor(color(Rules.WIFI));
+            area(75, 3, 113, 27);
             fan.rewind();
             fan.moveTo(94, 27);
             fan.arcTo(70, 3, 118, 51, 229, 82, false);
             fan.close();
             c.drawPath(fan, p);
+            p.setShader(null);
             bars(c, 52, 4);
         } else {
             p.setTextAlign(Paint.Align.RIGHT);
             p.setTextSize(15);
             p.setColor(color(Rules.MOBILE));
+            area(27, 5, 76, 26);
             c.drawText("5G", 47, 21, p);
             bars(c, 53, 4);
+            area(84, 5, 107, 26);
             bars(c, 84, 3);
+            p.setShader(null);
         }
         // The OS VPN key always retains its original tint.
         if (connected) {
@@ -82,7 +102,7 @@ final class Preview extends View {
     private void bars(Canvas c, int x, int strength) {
         p.setColor(color(Rules.MOBILE));
         for (int i = 0; i < 4; i++) {
-            if (i >= strength) p.setAlpha(65);
+            if (i >= strength) p.setAlpha((color(Rules.MOBILE) >>> 24) / 4);
             c.drawRoundRect(x + i * 6, 20 - i * 5, x + i * 6 + 4.4f, 26, 1.7f, 1.7f, p);
         }
     }

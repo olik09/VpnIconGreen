@@ -19,23 +19,31 @@ final class Remote {
     private Remote() {}
 
     static Intent message(Rules rules) {
-        return new Intent(ACTION).setPackage("com.android.systemui").addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
-            .putExtra("light", rules.light).putExtra("dark", rules.dark).putExtra("enabled", rules.enabled);
+        Intent message = new Intent(ACTION).setPackage("com.android.systemui").addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+        int[] values = rules.values();
+        for (int i = 0; i < values.length; i++) message.putExtra(Rules.KEYS[i], values[i]);
+        return message;
     }
 
     static Rules rules(Intent message) {
-        return new Rules(message.getIntExtra("light", Rules.GREEN), message.getIntExtra("dark", Rules.GREEN),
-            message.getIntExtra("enabled", Rules.ALL));
+        int[] values = Rules.DEFAULTS.values();
+        for (int i = 0; i < values.length; i++) values[i] = message.getIntExtra(Rules.KEYS[i], values[i]);
+        return new Rules(values);
     }
 
     /** Settings of whichever app runs this: both sides keep their own copy. */
     static Rules load(Context context) {
-        SharedPreferences p = prefs(context);
-        return new Rules(p.getInt("light", Rules.GREEN), p.getInt("dark", Rules.GREEN), p.getInt("enabled", Rules.ALL));
+        SharedPreferences prefs = prefs(context);
+        int[] values = Rules.DEFAULTS.values();
+        for (int i = 0; i < values.length; i++) values[i] = prefs.getInt(Rules.KEYS[i], values[i]);
+        return new Rules(values);
     }
 
     static void save(Context context, Rules rules) {
-        prefs(context).edit().putInt("light", rules.light).putInt("dark", rules.dark).putInt("enabled", rules.enabled).apply();
+        SharedPreferences.Editor editor = prefs(context).edit();
+        int[] values = rules.values();
+        for (int i = 0; i < values.length; i++) editor.putInt(Rules.KEYS[i], values[i]);
+        editor.apply();
     }
 
     /** Readable before the phone is unlocked for the first time. */

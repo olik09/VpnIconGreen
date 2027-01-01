@@ -17,8 +17,17 @@ apps run without Android's VPN API. Green by default, or any color you like.
 - **Root VPNs**: TPROXY proxies, which have no interface, and root tunnels of any name
 - **Whole icon**: the 5G label and the combined dual-SIM icon of ColorOS / OxygenOS are colored too
 - **Settings**: a color each for light and dark theme, and a switch each for Wi-Fi and mobile signal
+- **Transparency**: a slider to let the background shine through
+- **Gradient** (Android 12 and newer): fade into a second color, the icon's own color or nothing, with a slider for how much
+  of the icon your color fills
 - **Status**: the app shows whether the module is running, which icons it found and how it detected the VPN
 - **Light**: runs inside SystemUI only, needs no root access of its own, and pauses while the screen is off
+
+## Gradient and transparency
+
+<img src="docs/gradient.png" width="640" alt="How the color fades with each choice of second color, thickness, direction and transparency">
+
+<img src="docs/settings.png" width="300" alt="The settings for color, transparency and gradient">
 
 ## Requirements
 
@@ -27,7 +36,7 @@ apps run without Android's VPN API. Green by default, or any color you like.
 
 | System | Status |
 |---|---|
-| Android 17 | Mobile signal, 5G label, root VPN and color choice tested in the real status bar of an emulator |
+| Android 17 | Mobile signal, 5G label, root VPN, colors and gradient tested in the real status bar of an emulator |
 | ColorOS 17 (Android 17) | Works on the OnePlus 15 |
 | OxygenOS 17 (Android 17) | Should work like ColorOS 17. Not tested |
 | HyperOS 4.0 (Android 17) | The original module was tested on it. This version was not |
@@ -61,7 +70,7 @@ Tap the card to copy it, and include it when you report a problem. The LSPosed l
 
 **Icons.** The module recognises the signal views by their class when SystemUI adds them, and by the
 resource IDs around them on systems with other classes. It then draws the whole view through a color
-filter. The system's own colors stay as they are underneath, so they are back as soon as the VPN is off.
+filter, or with the gradient laid over it. The system's own colors stay as they are underneath, so they are back as soon as the VPN is off.
 
 **VPN.** Any one of these counts as a VPN:
 

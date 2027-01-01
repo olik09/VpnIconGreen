@@ -1,9 +1,16 @@
 package com.vpnicon.green;
 
 import android.content.res.Configuration;
+import android.graphics.BlendMode;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
+import android.graphics.RenderEffect;
+import android.graphics.Shader;
+import android.os.Build;
 import android.view.View;
 import android.widget.ImageView;
 
@@ -23,6 +30,8 @@ final class IconTracker {
         /** Rules.WIFI or Rules.MOBILE. */
         final int kind;
         boolean colored;
+        /** The gradient that the view has now, or null. */
+        String gradient;
 
         Icon(int kind) {
             this.kind = kind;
@@ -43,6 +52,11 @@ final class IconTracker {
             if (kind == NONE) return;
             icon = new Icon(kind);
             icons.put(v, icon);
+            final Icon added = icon;
+            // A gradient has to fit the size of the icon.
+            v.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+                if (added.gradient != null && (r - l != oldR - oldL || b - t != oldB - oldT)) color(view, added);
+            });
             MainHook.log("found " + (kind == Rules.WIFI ? "Wi-Fi" : "mobile") + " icon " + v.getClass().getName());
         }
         color(v, icon);
@@ -139,11 +153,55 @@ final class IconTracker {
      */
     private void color(View v, Icon icon) {
         int mode = v.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-        int tint = rules.tint(icon.kind, route, mode == Configuration.UI_MODE_NIGHT_YES);
-        // Repeated while colored, because an animation of the system can replace the layer.
-        if (tint != 0) v.setLayerType(View.LAYER_TYPE_HARDWARE, paint(tint));
-        else if (icon.colored) v.setLayerType(View.LAYER_TYPE_NONE, null);
+        boolean night = mode == Configuration.UI_MODE_NIGHT_YES;
+        int tint = rules.tint(icon.kind, route, night);
+        boolean gradient = tint != 0 && rules.gradient() && Build.VERSION.SDK_INT >= 31;
+        if (gradient) {
+            if (icon.colored && icon.gradient == null) v.setLayerType(View.LAYER_TYPE_NONE, null);
+            String wanted = v.getWidth() + "x" + v.getHeight() + " " + night + " " + rules.hashCode();
+            if (!wanted.equals(icon.gradient)) Gradient.apply(v, rules, night);
+            icon.gradient = wanted;
+        } else {
+            if (icon.gradient != null) Gradient.remove(v);
+            // Repeated while colored, because an animation of the system can replace the layer.
+            if (tint != 0) v.setLayerType(View.LAYER_TYPE_HARDWARE, paint(tint));
+            else if (icon.colored && icon.gradient == null) v.setLayerType(View.LAYER_TYPE_NONE, null);
+            icon.gradient = null;
+        }
         icon.colored = tint != 0;
+    }
+
+    /** Needs Android 12. */
+    private static final class Gradient {
+
+        static void apply(View v, Rules rules, boolean night) {
+            int w = v.getWidth(), h = v.getHeight();
+            if (w == 0 || h == 0) {
+                v.setRenderEffect(null);
+                return;
+            }
+            float from = rules.fadeStart(), to = rules.fadeEnd();
+            int second = rules.second(night);
+            // SRC_IN draws the gradient in the shape of the icon. SRC_ATOP does too, but shows the icon where the
+            // gradient is transparent.
+            BlendMode mode = second == Rules.ORIGINAL ? BlendMode.SRC_ATOP : BlendMode.SRC_IN;
+            if (second == Rules.ORIGINAL || second == Rules.TRANSPARENT) second = rules.color(night) & 0xffffff;
+            LinearGradient shader = rules.upward()
+                ? new LinearGradient(0, h * (1 - from), 0, h * (1 - to), rules.color(night), second, Shader.TileMode.CLAMP)
+                : new LinearGradient(w * from, 0, w * to, 0, rules.color(night), second, Shader.TileMode.CLAMP);
+            RenderEffect effect = RenderEffect.createBlendModeEffect(RenderEffect.createOffsetEffect(0, 0),
+                RenderEffect.createShaderEffect(shader), mode);
+            if (rules.transparency() > 0) {
+                ColorMatrix fainter = new ColorMatrix();
+                fainter.setScale(1, 1, 1, rules.opacity());
+                effect = RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(fainter), effect);
+            }
+            v.setRenderEffect(effect);
+        }
+
+        static void remove(View v) {
+            v.setRenderEffect(null);
+        }
     }
 
     private Paint paint(int color) {

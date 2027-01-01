@@ -4,7 +4,7 @@
     <string name="description">Colors the Wi-Fi or mobile signal icon while a VPN is on, root VPNs included.</string>
     <string name="restore">Reset</string>
     <string name="reset_title">Restore defaults?</string>
-    <string name="reset_body">Both themes will return to classic green and both icons will be enabled.</string>
+    <string name="reset_body">Both themes will return to classic green without a gradient or transparency, and both icons will be enabled.</string>
     <string name="preview">Status bar preview</string>
     <string name="connected">VPN on</string>
     <string name="disconnected">VPN off</string>
@@ -26,4 +26,11 @@
     <string name="copied">Copied</string>
     <string name="help">In LSPosed, enable VpnIconGreen with only System UI (com.android.systemui) selected, then reboot.</string>
     <string name="permission">Change the settings of VpnIconGreen</string>
+    <string name="gradient">Gradient</string>
+    <string name="second">Fades into</string>
+    <string name="original">Original</string>
+    <string name="thickness">Color thickness</string>
+    <string name="upward">Fade from bottom to top</string>
+    <string name="transparent">Transparent</string>
+    <string name="transparency">Transparency</string>
 </resources>

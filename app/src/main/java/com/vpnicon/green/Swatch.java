@@ -17,21 +17,32 @@ final class Swatch extends View {
         this.color = color;
         this.ring = ring;
         setFocusable(true);
-        setContentDescription(Rules.hex(color));
+        setContentDescription(SettingsActivity.name(c, color));
     }
 
     @Override protected void onDraw(Canvas canvas) {
         float m = Math.min(getWidth(), getHeight());
         canvas.translate(getWidth() / 2f, getHeight() / 2f);
         canvas.scale(m / 48f, m / 48f);
-        p.setColor(color);
+        boolean named = color == Rules.ORIGINAL || color == Rules.TRANSPARENT;
+        p.setColor(named ? ring : color);
         p.setStyle(Paint.Style.FILL);
-        canvas.drawCircle(0, 0, isPressed() ? 14 : 16, p);
+        // Half a disc stands for the icon's own color, which is dark or light. A line through it stands for nothing.
+        if (named) {
+            if (color == Rules.ORIGINAL) canvas.drawArc(-15, -15, 15, 15, 90, 180, true, p);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(2);
+            canvas.drawCircle(0, 0, 15, p);
+            if (color == Rules.TRANSPARENT) canvas.drawLine(-10.6f, 10.6f, 10.6f, -10.6f, p);
+        } else {
+            canvas.drawCircle(0, 0, isPressed() ? 14 : 16, p);
+        }
         if (isSelected()) {
             p.setColor(ring);
             p.setStrokeWidth(2);
             p.setStyle(Paint.Style.STROKE);
             canvas.drawCircle(0, 0, 20, p);
+            if (named) return;
             check.rewind();
             check.moveTo(-6, 0);
             check.lineTo(-2, 4);
