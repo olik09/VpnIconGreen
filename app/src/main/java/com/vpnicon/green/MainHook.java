@@ -2,19 +2,24 @@ package com.vpnicon.green;
 
 import android.content.Context;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.view.View;
 import android.widget.ImageView;
 
-import java.util.HashSet;
-import java.util.Set;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -25,201 +30,246 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 public class MainHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "VpnIconGreen";
+    private static final String SYSTEM_UI = "com.android.systemui";
     private static final int VPN_GREEN = Color.parseColor("#4CAF50");
+    private static final long CHECK_MS = 3000;
+    /** Networks come and go in bursts. */
+    private static final long SETTLE_MS = 300;
 
-    private static final Set<ImageView> sWifiIcons = new HashSet<>();
-    private static final Set<ImageView> sMobileIcons = new HashSet<>();
-    private static final Set<View> sSeenViews = new HashSet<>();
-    private static Context sContext;
-    private static ConnectivityManager sCm;
-    private static WifiManager sWifiManager;
-    private static Handler sHandler;
+    private enum Kind { NONE, WIFI, MOBILE, BY_SLOT }
+
+    private static final class Icon {
+        final Kind kind;
+        boolean green;
+
+        Icon(Kind kind) {
+            this.kind = kind;
+        }
+    }
+
+    // All of these are only used on the main thread.
+    private final Map<View, Icon> icons = new WeakHashMap<>();
+    private final Map<Class<?>, Kind> kinds = new WeakHashMap<>();
+    private final Paint greenPaint = new Paint();
+    private boolean started;
+    private boolean vpn;
+    private boolean wifi;
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+
+    // These are only used on the worker thread.
+    private Handler worker;
+    private VpnDetector detector;
+    private ConnectivityManager connectivity;
+    private WifiManager wifiManager;
+    private PowerManager power;
+    private String lastLog = "";
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
-        if (!"com.android.systemui".equals(lpparam.packageName)) return;
-        if (sHandler == null) sHandler = new Handler(Looper.getMainLooper());
-
-        log("=== 模块加载 v17 ===");
-
+        if (!SYSTEM_UI.equals(lpparam.packageName) || !SYSTEM_UI.equals(lpparam.processName)) return;
+        greenPaint.setColorFilter(new PorterDuffColorFilter(VPN_GREEN, PorterDuff.Mode.SRC_IN));
         try {
-            XposedHelpers.findAndHookMethod("android.app.Application", lpparam.classLoader,
-                "onCreate", new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        Context ctx = (Context) param.thisObject;
-                        if (ctx.getPackageName().equals("com.android.systemui") && sContext == null) {
-                            sContext = ctx;
-                            sCm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
-                            sWifiManager = (WifiManager) ctx.getSystemService(Context.WIFI_SERVICE);
-                            log("获取Context cm=" + (sCm != null) + " wm=" + (sWifiManager != null));
-                            startPeriodicCheck();
-                        }
+            XposedHelpers.findAndHookMethod(View.class, "onAttachedToWindow", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        onAttached((View) param.thisObject);
+                    } catch (Throwable e) {
+                        log("cannot look at a view: " + e);
                     }
-                });
+                }
+            });
+            log("loaded");
         } catch (Throwable e) {
-            log("Hook Application失败: " + e.getMessage());
+            log("cannot hook: " + e);
         }
-
-        try {
-            XposedHelpers.findAndHookMethod("android.view.View", lpparam.classLoader,
-                "onAttachedToWindow", new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        View v = (View) param.thisObject;
-                        if (v instanceof ImageView) {
-                            checkAndCollect((ImageView) v);
-                        }
-                    }
-                });
-        } catch (Throwable e) {
-            log("Hook onAttachedToWindow失败: " + e.getMessage());
-        }
-
-        try {
-            XposedHelpers.findAndHookMethod("android.widget.ImageView", lpparam.classLoader,
-                "setImageDrawable", android.graphics.drawable.Drawable.class,
-                new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        ImageView iv = (ImageView) param.thisObject;
-                        if (sWifiIcons.contains(iv) || sMobileIcons.contains(iv)) {
-                            refreshAllColors();
-                        }
-                    }
-                });
-        } catch (Throwable e) {}
-
-        log("=== 初始化完成 ===");
     }
 
-    private void startPeriodicCheck() {
-        final Runnable check = new Runnable() {
+    // ---- Icons
+
+    private void onAttached(View v) {
+        if (Looper.myLooper() != Looper.getMainLooper()) return;
+        Icon icon = icons.get(v);
+        if (icon == null) {
+            Kind kind = kindOf(v);
+            if (kind == Kind.NONE) return;
+            icon = new Icon(kind);
+            icons.put(v, icon);
+            log("found " + kind + " icon " + v.getClass().getName());
+        }
+        start(v.getContext());
+        color(v, icon);
+    }
+
+    private Kind kindOf(View v) {
+        Kind kind = kinds.get(v.getClass());
+        if (kind == null) {
+            kind = kindOf(v.getClass());
+            kinds.put(v.getClass(), kind);
+        }
+        if (kind == Kind.BY_SLOT) return kindOfSlot(v);
+        if (kind == Kind.NONE && v instanceof ImageView) return kindOfImage((ImageView) v);
+        return kind;
+    }
+
+    /**
+     * ColorOS: OplusModernStatusBarWifiView and OplusModernStatusBarMobileView, which extend Android's
+     * ModernStatusBar... classes. OplusSingleBindableStatusBarComposeIconView shows two SIMs in one icon.
+     */
+    private static Kind kindOf(Class<?> type) {
+        for (Class<?> c = type; c != null && c != View.class; c = c.getSuperclass()) {
+            String name = c.getName();
+            if (name.endsWith("StatusBarWifiView")) return Kind.WIFI;
+            if (name.endsWith("StatusBarMobileView")) return Kind.MOBILE;
+            if (name.contains("SingleBindableStatusBar")) return Kind.BY_SLOT;
+        }
+        return Kind.NONE;
+    }
+
+    private static Kind kindOfSlot(View v) {
+        try {
+            String slot = String.valueOf(XposedHelpers.callMethod(v, "getSlot"));
+            if (slot.startsWith("wifi")) return Kind.WIFI;
+            if (slot.startsWith("mobile") || slot.startsWith("stacked_mobile")) return Kind.MOBILE;
+        } catch (Throwable ignored) {
+            // Another icon that has no slot yet.
+        }
+        return Kind.NONE;
+    }
+
+    /** For systems with other classes: goes by the ids of the image and the views around it. */
+    private Kind kindOfImage(ImageView image) {
+        StringBuilder b = new StringBuilder();
+        View v = image;
+        for (int i = 0; i < 8; i++) {
+            if (v.getId() != View.NO_ID) {
+                try {
+                    b.append(v.getResources().getResourceEntryName(v.getId())).append(' ');
+                } catch (RuntimeException ignored) {
+                    // An id that was made up at run time.
+                }
+            }
+            if (!(v.getParent() instanceof View)) break;
+            v = (View) v.getParent();
+            // The view around it is colored as a whole.
+            if (icons.containsKey(v)) return Kind.NONE;
+        }
+        String ids = b.toString().toLowerCase();
+        if (!ids.contains("system_icon_area") && !ids.contains("system_icons")) return Kind.NONE;
+        if (ids.contains("status_icons_container") || ids.contains("notification_icon_area") || ids.contains("vpn")) return Kind.NONE;
+        if (ids.contains("wifi") || ids.contains("wlan")) return Kind.WIFI;
+        if (ids.contains("mobile") || ids.contains("signal_cluster") || ids.contains("signal_icon") || ids.contains("cellular")) return Kind.MOBILE;
+        return Kind.NONE;
+    }
+
+    /**
+     * Colors whatever the view draws, text and Compose included, and leaves the system's own colors
+     * underneath alone. So they are right again as soon as the layer is gone.
+     */
+    private void color(View v, Icon icon) {
+        boolean green = vpn && (icon.kind == Kind.WIFI || !wifi);
+        // Repeated while green, because an animation of the system can replace the layer.
+        if (green) v.setLayerType(View.LAYER_TYPE_HARDWARE, greenPaint);
+        else if (icon.green) v.setLayerType(View.LAYER_TYPE_NONE, null);
+        icon.green = green;
+    }
+
+    private void show(boolean vpn, boolean wifi) {
+        this.vpn = vpn;
+        this.wifi = wifi;
+        for (Map.Entry<View, Icon> e : icons.entrySet()) color(e.getKey(), e.getValue());
+    }
+
+    // ---- State
+
+    private void start(Context context) {
+        if (started) return;
+        started = true;
+        connectivity = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        wifiManager = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
+        power = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+        detector = new VpnDetector(connectivity);
+        HandlerThread thread = new HandlerThread(TAG);
+        thread.start();
+        worker = new Handler(thread.getLooper());
+        worker.post(check);
+        try {
+            // Without this, a VPN of Android's own would also be noticed, but only at the next check.
+            connectivity.registerNetworkCallback(new NetworkRequest.Builder().clearCapabilities().build(),
+                new ConnectivityManager.NetworkCallback() {
+                    @Override
+                    public void onAvailable(Network network) {
+                        checkSoon();
+                    }
+
+                    @Override
+                    public void onLost(Network network) {
+                        checkSoon();
+                    }
+                });
+        } catch (RuntimeException e) {
+            log("cannot watch networks: " + e);
+        }
+    }
+
+    private void checkSoon() {
+        worker.removeCallbacks(check);
+        worker.postDelayed(check, SETTLE_MS);
+    }
+
+    private final Runnable check = new Runnable() {
+        @Override
+        public void run() {
+            try {
+                if (power == null || power.isInteractive()) update();
+            } catch (Throwable e) {
+                logOnce("cannot check: " + e);
+            }
+            worker.removeCallbacks(this);
+            worker.postDelayed(this, CHECK_MS);
+        }
+    };
+
+    private void update() {
+        String reason = detector.find();
+        final boolean vpn = reason != null;
+        final boolean wifi = isWifiConnected();
+        logOnce("VPN " + (vpn ? "on (" + reason + ")" : "off") + ", Wi-Fi " + (wifi ? "on" : "off") + detector.problem());
+        main.post(new Runnable() {
             @Override
             public void run() {
-                refreshAllColors();
-                sHandler.postDelayed(this, 3000);
+                show(vpn, wifi);
             }
-        };
-        sHandler.postDelayed(check, 2000);
+        });
     }
 
-    private void checkAndCollect(ImageView iv) {
-        if (iv == null || sSeenViews.contains(iv)) return;
-        sSeenViews.add(iv);
-
-        String parentIds = getParentIdNames(iv);
-        if (parentIds == null || parentIds.isEmpty()) return;
-
-        String lower = parentIds.toLowerCase();
-
-        boolean inSystemIconArea = lower.contains("system_icon_area") || lower.contains("system_icons");
-        boolean inNotificationArea = lower.contains("status_icons_container")
-            || lower.contains("notification_icon_area");
-        boolean isVpn = lower.contains("vpn");
-
-        if (!inSystemIconArea || inNotificationArea || isVpn) return;
-
-        if (lower.contains("wifi") || lower.contains("wlan")) {
-            if (!sWifiIcons.contains(iv)) {
-                sWifiIcons.add(iv);
-                log("收集WiFi: " + parentIds);
-            }
-        } else if (lower.contains("mobile") || lower.contains("signal_cluster")
-            || lower.contains("signal_icon") || lower.contains("cellular")) {
-            if (!sMobileIcons.contains(iv)) {
-                sMobileIcons.add(iv);
-                log("收集移动: " + parentIds);
-            }
-        }
-    }
-
-    private static void refreshAllColors() {
-        boolean vpnActive = isVpnActive();
-        boolean wifiConnected = isWifiConnected();
-        boolean mobileGreen = vpnActive && !wifiConnected;
-
-        log("状态: VPN=" + (vpnActive ? "开" : "关")
-            + " WiFi=" + (wifiConnected ? "连" : "断")
-            + " WiFi图=" + sWifiIcons.size()
-            + " 移动图=" + sMobileIcons.size()
-            + " 移动应绿=" + mobileGreen);
-
-        for (ImageView iv : sWifiIcons) {
-            if (vpnActive) iv.setColorFilter(VPN_GREEN, PorterDuff.Mode.SRC_IN);
-            else iv.clearColorFilter();
-        }
-
-        for (ImageView iv : sMobileIcons) {
-            if (mobileGreen) iv.setColorFilter(VPN_GREEN, PorterDuff.Mode.SRC_IN);
-            else iv.clearColorFilter();
-        }
-    }
-
-    private static boolean isVpnActive() {
+    private boolean isWifiConnected() {
         try {
-            if (sCm == null) return false;
-            Network[] nets = sCm.getAllNetworks();
-            for (Network n : nets) {
-                NetworkCapabilities c = sCm.getNetworkCapabilities(n);
-                if (c != null && c.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-                    return true;
-                }
+            if (wifiManager != null && wifiManager.isWifiEnabled()) {
+                WifiInfo info = wifiManager.getConnectionInfo();
+                if (info != null && info.getNetworkId() != -1) return true;
             }
-        } catch (Throwable e) {}
-        return false;
-    }
-
-    private static boolean isWifiConnected() {
-        try {
-            // 方式1：WifiManager 检测（最可靠）
-            if (sWifiManager != null && sWifiManager.isWifiEnabled()) {
-                WifiInfo info = sWifiManager.getConnectionInfo();
-                if (info != null && info.getNetworkId() != -1) {
-                    return true;
-                }
-            }
-            // 方式2：ConnectivityManager 检测（需有INTERNET能力，排除已断开但残留的WiFi网络）
-            if (sCm != null) {
-                Network[] nets = sCm.getAllNetworks();
-                for (Network n : nets) {
-                    NetworkCapabilities c = sCm.getNetworkCapabilities(n);
-                    if (c != null
-                        && c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                        && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                        return true;
-                    }
-                }
-            }
-        } catch (Throwable e) {
-            log("isWifiConnected异常: " + e.getMessage());
+        } catch (RuntimeException ignored) {
+            // The networks tell as well.
+        }
+        for (Network n : connectivity.getAllNetworks()) {
+            NetworkCapabilities c = connectivity.getNetworkCapabilities(n);
+            // A VPN has the transports of the network below it too.
+            if (c != null && c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                && !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return true;
         }
         return false;
     }
 
-    private String getParentIdNames(View v) {
-        try {
-            StringBuilder sb = new StringBuilder();
-            View parent = v;
-            for (int i = 0; i < 8 && parent != null; i++) {
-                int id = parent.getId();
-                if (id != View.NO_ID) {
-                    try {
-                        String name = parent.getResources().getResourceEntryName(id);
-                        sb.append(name).append(" ");
-                    } catch (Throwable ignored) {}
-                }
-                if (parent.getParent() instanceof View) {
-                    parent = (View) parent.getParent();
-                } else break;
-            }
-            return sb.toString();
-        } catch (Throwable e) {
-            return "";
-        }
+    private void logOnce(String message) {
+        if (message.equals(lastLog)) return;
+        lastLog = message;
+        log(message);
     }
 
-    private static void log(String msg) {
-        XposedBridge.log("[" + TAG + "] " + msg);
+    private static void log(String message) {
+        XposedBridge.log("[" + TAG + "] " + message);
     }
 }
